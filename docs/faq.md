@@ -16,4 +16,8 @@ Yes — set `@WhatIf = 1` in the implementor for advisory mode.
 The collector is lightweight (reads DMVs only). Implementor and Tracker are manual or scheduled during maintenance windows.
 
 ### Will it work on Azure SQL?
-Yes, in advisory (`@WhatIf=1`) mode. Azure SQL already has its own automatic tuning that may conflict if you apply indexes automatically.
+**Azure SQL Managed Instance:** yes. Use advisory (`@WhatIf=1`) mode if automatic tuning is on, since the two may conflict.
+**Azure SQL Database (single database / elastic pool):** not as shipped. The scripts switch databases with `USE` (install, collector, implementor, tracker), which Azure SQL Database doesn't support. It would need a per-database install without the cross-database loop.
+
+### Is it safe to re-run install.sql?
+Yes. Tables are created only if missing (findings and the implementation log are kept); functions, views and procedures are replaced with `CREATE OR ALTER`.

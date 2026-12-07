@@ -72,9 +72,8 @@ BEGIN
 END
 GO
 
-IF OBJECT_ID(N'IndexAdvisor.IndexImplementations','U') IS NOT NULL
-    DROP TABLE IndexAdvisor.IndexImplementations;
-GO
+-- Audit log: created once, never dropped, so re-running this script keeps history.
+IF OBJECT_ID(N'IndexAdvisor.IndexImplementations','U') IS NULL
 CREATE TABLE IndexAdvisor.IndexImplementations
 (
     ImplId        bigint IDENTITY(1,1) PRIMARY KEY,
@@ -114,6 +113,32 @@ BEGIN
 END
 GO
 
+-- Turns 'ColA, Order Date, Key' into '[ColA], [Order Date], [Key]', keeping order.
+-- Column lists are stored without brackets, so every name must be re-quoted
+-- before it goes into dynamic SQL: unquoted names break on spaces/reserved
+-- words and would let a crafted column name inject T-SQL into CREATE INDEX.
+CREATE OR ALTER FUNCTION IndexAdvisor.ufn_QuoteColumnList
+(
+    @List nvarchar(max)
+)
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF @List IS NULL OR LTRIM(RTRIM(@List)) = N'' RETURN N'';
+
+    DECLARE @out nvarchar(max) = N'', @rest nvarchar(max) = @List + N',', @pos int, @col nvarchar(4000);
+    WHILE LEN(@rest) > 0
+    BEGIN
+        SET @pos  = CHARINDEX(N',', @rest);
+        SET @col  = LTRIM(RTRIM(LEFT(@rest, @pos - 1)));
+        SET @rest = SUBSTRING(@rest, @pos + 1, LEN(@rest));
+        IF @col <> N''
+            SET @out += CASE WHEN @out = N'' THEN N'' ELSE N', ' END + QUOTENAME(@col);
+    END
+    RETURN @out;
+END
+GO
+
 CREATE OR ALTER FUNCTION IndexAdvisor.ufn_BuildCreateIndexTsql
 (
     @DatabaseName sysname,
@@ -132,14 +157,15 @@ BEGIN
     DECLARE @idx sysname =
         IndexAdvisor.ufn_BuildIndexName(@DatabaseName,@SchemaName,@TableName,@Equality,@Inequality,@Includes);
 
-    DECLARE @k1 nvarchar(max) = ISNULL(@Equality,'');
-    DECLARE @k2 nvarchar(max) = ISNULL(@Inequality,'');
+    DECLARE @k1 nvarchar(max) = IndexAdvisor.ufn_QuoteColumnList(@Equality);
+    DECLARE @k2 nvarchar(max) = IndexAdvisor.ufn_QuoteColumnList(@Inequality);
+    DECLARE @q3 nvarchar(max) = IndexAdvisor.ufn_QuoteColumnList(@Includes);
     DECLARE @keys nvarchar(max) =
         CASE WHEN @k1 <> '' AND @k2 <> '' THEN @k1 + ',' + @k2
              WHEN @k1 <> ''              THEN @k1
              ELSE @k2 END;
 
-    DECLARE @inc  nvarchar(max) = CASE WHEN ISNULL(@Includes,'') <> '' THEN ' INCLUDE ('+@Includes+')' ELSE '' END;
+    DECLARE @inc  nvarchar(max) = CASE WHEN @q3 <> N'' THEN N' INCLUDE (' + @q3 + N')' ELSE N'' END;
 
     DECLARE @opt nvarchar(2000) = '';
     IF (@Online = 1 OR @FillFactor > 0 OR @MaxDOP > 0)
@@ -362,6 +388,7 @@ BEGIN
         FROM IndexAdvisor.MissingIndexFindings
         WHERE ImpactScore >= @ImpactThreshold
           AND IsSuppressed = 0
+          AND ImplementStatus = 'PENDING'   -- created/skipped/failed/dropped ones don't take a TopN slot
         ORDER BY ImpactScore DESC, LastSeenUtc DESC
     )
     SELECT * INTO #todo FROM q;

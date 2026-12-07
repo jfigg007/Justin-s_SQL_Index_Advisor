@@ -1,0 +1,19 @@
+name: SQL Lint
+on: [push, pull_request]
+jobs:
+  sqlfluff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install sqlfluff
+        run: pip install sqlfluff
+      # Blocking: install.sql must parse as T-SQL.
+      - name: Parse (syntax check)
+        run: sqlfluff parse install.sql > /dev/null
+      # Non-blocking: style findings (capitalisation, layout) are reported only.
+      - name: Lint (report only)
+        continue-on-error: true
+        run: sqlfluff lint install.sql
